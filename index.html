@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#101312">
+<title>说话上屏</title>
+<style>
+  :root { --bg:#101312; --panel:#1b201e; --ink:#eef2ef; --muted:#9caaa3; --line:#343c38; --accent:#ffd23f; --on-accent:#1a1500; --bad:#ff8f85; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:17px/1.5 system-ui,"Noto Sans SC",sans-serif; }
+  main { max-width:560px; margin:0 auto; padding:16px 16px 40px; display:grid; gap:18px; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  h1 { font-size:20px; margin:0; }
+  button, select, input[type=text] { font:inherit; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:10px; min-height:46px; padding:8px 14px; }
+  button { cursor:pointer; }
+  button:disabled { opacity:.45; }
+  :focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+  #connect.on { border-color:var(--accent); }
+  #preview { display:block; width:100%; height:auto; border:1px solid var(--line); border-radius:6px; background:#000; }
+  #status { color:var(--muted); min-height:1.5em; margin:0; }
+  #status.bad { color:var(--bad); }
+  #talk { width:100%; min-height:132px; font-size:26px; font-weight:700; border-radius:20px; background:var(--accent); border-color:var(--accent); color:var(--on-accent); }
+  #talk.on { background:var(--bg); color:var(--accent); border-width:3px; }
+  #heard { min-height:1.6em; font-size:19px; margin:-6px 0 0; text-align:center; overflow-wrap:anywhere; }
+  .row { display:flex; gap:10px; align-items:center; }
+  .row > input[type=text] { flex:1; min-width:0; }
+  #emojis { display:grid; grid-template-columns:repeat(6, minmax(0,1fr)); gap:8px; }
+  #emojis button { padding:0; font-size:27px; min-height:52px; }
+  .opts { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  label { display:grid; gap:4px; color:var(--muted); font-size:14px; }
+  .colors { display:flex; gap:8px; flex-wrap:wrap; }
+  .colors button { flex:1; min-width:46px; padding:0; border-width:2px; font-weight:700; }
+  .colors button[aria-pressed=true] { outline:3px solid var(--ink); outline-offset:1px; }
+  label.check { display:flex; align-items:center; gap:10px; min-height:44px; font-size:16px; color:var(--ink); }
+  .check input { width:22px; height:22px; accent-color:var(--accent); }
+  details { color:var(--muted); font-size:15px; }
+  summary { cursor:pointer; padding:6px 0; color:var(--ink); }
+  details p { margin:6px 0; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>说话上屏</h1><button id="connect">连接屏幕</button></header>
+  <canvas id="preview" width="1920" height="140" aria-label="屏幕预览"></canvas>
+  <p id="status" role="status">先点“连接屏幕”，选 P4-LCD。</p>
+
+  <button id="talk">点一下，开始说话</button>
+  <p id="heard" aria-live="polite"></p>
+
+  <div class="row"><input type="text" id="text" placeholder="也可以打字" aria-label="要显示的文字" enterkeyhint="send"><button id="show">显示</button></div>
+  <div id="emojis" aria-label="常用 emoji"></div>
+  <div class="colors" id="colors" aria-label="颜色"></div>
+  <div class="opts">
+    <label>说哪种语言
+      <select id="lang"><option value="zh-CN">普通话</option><option value="zh-TW">國語（繁體）</option><option value="yue-Hant-HK">粤语</option><option value="en-US">English</option><option value="ms-MY">Bahasa Melayu</option></select>
+    </label>
+    <label>快捷画面<button id="dino">🦖 恐龙</button></label>
+  </div>
+
+  <label class="check"><input type="checkbox" id="auto" checked> 讲话时，在句子里自动加 emoji</label>
+
+  <details><summary>可以说哪些 emoji？</summary>
+    <p>只说名字就显示大图，例如“爱心”“下雨”“三个笑脸”。</p>
+    <p>普通讲话也会自动加，例如“不要看了再看就下雨了”会变成“不要看了🙈再看就下雨了🌧️”。</p>
+    <p>在名字后面说“表情”，那个词就换成 emoji，例如“送你爱心表情”。</p>
+    <p>说“恐龙”切回恐龙，说“清屏”变黑屏。</p>
+    <p id="names"></p>
+  </details>
+</main>
+
+<script>
+'use strict';
+const W = 1920, H = 140, CHUNK = 4096, WINDOW = 3;
+const PKT = { dino: 3, info: 4, jpegData: 5, jpegShow: 6 };
+const NUS = n => `6e40000${n}-b5a3-f393-e0a9-e50e24dcca9e`;
+const EMOJI = {
+  '爱心|愛心|红心|紅心|心|heart': '❤️', '笑脸|笑臉|微笑|开心|開心|高兴|smile|happy': '😄', '大笑|哈哈|laugh': '😂',
+  '哭|哭脸|哭臉|伤心|傷心|难过|cry|sad': '😭', '生气|生氣|愤怒|angry': '😡', '害羞|脸红|臉紅': '😊', '亲亲|親親|飞吻|飛吻|kiss': '😘',
+  '酷|墨镜|墨鏡|cool': '😎', '惊讶|驚訝|吃惊|wow': '😮', '睡觉|睡覺|晚安|sleep': '😴', '思考|想一想|think': '🤔', '眨眼|wink': '😉',
+  '点赞|點讚|赞|讚|大拇指|好的|like|thumbs up': '👍', '鼓掌|拍手|clap': '👏', '拜托|拜託|感谢|感謝|谢谢|謝謝|thank you': '🙏', '加油|肌肉|strong': '💪',
+  '胜利|勝利|剪刀手|耶|victory': '✌️', '你好|挥手|揮手|再见|再見|拜拜|hello|bye': '👋', '太阳|太陽|晴天|sun|sunny': '☀️', '下雨|雨|雨天|rain': '🌧️', '下雪|雪|雪花|snow': '❄️',
+  '月亮|moon': '🌙', '星星|star': '⭐', '彩虹|rainbow': '🌈', '闪电|閃電|lightning': '⚡', '云|雲|多云|多雲|cloud': '☁️', '火|着火|火焰|fire': '🔥',
+  '花|花朵|flower': '🌸', '玫瑰|rose': '🌹', '树|樹|tree': '🌳', '小狗|狗|dog': '🐶', '小猫|小貓|猫|貓|cat': '🐱', '熊猫|熊貓|panda': '🐼', '兔子|rabbit': '🐰', '猪|豬|pig': '🐷', '老虎|tiger': '🐯', '鱼|魚|fish': '🐟',
+  '蛋糕|生日|生日快乐|生日快樂|cake|happy birthday': '🎂', '礼物|禮物|gift': '🎁', '庆祝|慶祝|撒花|party': '🎉', '气球|氣球|balloon': '🎈', '圣诞树|聖誕樹|圣诞快乐|聖誕快樂|圣诞|聖誕|christmas|merry christmas': '🎄', '圣诞老人|聖誕老人|santa': '🎅',
+  '咖啡|coffee': '☕', '啤酒|干杯|乾杯|beer|cheers': '🍻', '苹果|蘋果|apple': '🍎', '西瓜|watermelon': '🍉', '披萨|披薩|pizza': '🍕', '汉堡|漢堡|burger': '🍔', '米饭|米飯|吃饭|吃飯|rice': '🍚',
+  '汽车|汽車|车|車|car': '🚗', '飞机|飛機|plane': '✈️', '火箭|rocket': '🚀', '足球|football': '⚽', '篮球|籃球|basketball': '🏀', '音乐|音樂|唱歌|music': '🎵', '手机|手機|phone': '📱', '钱|錢|发财|發財|money': '💰',
+  '对|對|正确|正確|打勾|yes': '✅', '错|錯|错误|錯誤|打叉|no': '❌', '警告|小心|warning': '⚠️', '停|停止|stop': '🛑', '机器人|機器人|robot': '🤖', '鬼|ghost': '👻', '便便|大便|poop': '💩'
+};
+const BY_NAME = new Map(Object.entries(EMOJI).flatMap(([names, e]) => names.split('|').map(n => [n, e])));
+const LONGEST = [...BY_NAME.keys()].sort((a, b) => b.length - a.length).map(n => n.replace(/\s/g, '\\s*')).join('|');
+// Words that add an emoji inside a sentence, besides the names above. Said alone they stay text.
+const IN_SENTENCE = {
+  '不要看|别看|別看|不许看|不許看|不准看': '🙈', '偷看|看什么|看什麼|眼睛': '👀', '我爱你|我愛你|爱你|愛你|喜欢|喜歡|love': '❤️', '想你|想念': '🥰',
+  '开车|開車|堵车|塞车|塞車|drive': '🚗', '小心点|小心點|危险|危險|当心|當心': '⚠️', '打雷': '⚡', '雨伞|雨傘|带伞|帶傘|伞|傘|umbrella': '☂️', '很热|好热|太热|热|很熱|好熱|太熱|熱|hot': '🥵', '很冷|好冷|太冷|冷|cold': '🥶',
+  '累|很累|好累|太累|辛苦|tired': '😩', '生病|感冒|发烧|發燒|sick': '🤒', '回家|家里|家裡|home': '🏠', '上班|工作|work': '💼', '开会|開會|meeting': '👥', '读书|讀書|看书|看書|学习|學習|study': '📖',
+  '电话|電話|打电话|打電話|call': '📞', '时间|時間|迟到|遲到|快点|快點|late': '⏰', '跑步|跑|run': '🏃', '安静|安靜|别吵|別吵|quiet': '🤫', '饿|餓|肚子饿|肚子餓|好吃|hungry': '😋', '喝水|water': '💧',
+  '过年|過年|新年|新年快乐|新年快樂|happy new year': '🎆', '游戏|遊戲|game': '🎮', '电影|電影|movie': '🎬', '睡|想睡|困': '😴', '惊喜|驚喜|surprise': '🎁', '老板|老闆|boss': '👔', '宝宝|寶寶|baby': '👶'
+};
+const TOO_COMMON = new Set(['心', '对', '對', '错', '錯', '停', '花', '好的', '云', '雲', '酷', '赞', '讚', 'like', 'yes', 'no', 'heart', 'rice']);
+const AUTO = new Map([...[...BY_NAME].filter(([n]) => !TOO_COMMON.has(n)), ...Object.entries(IN_SENTENCE).flatMap(([names, e]) => names.split('|').map(n => [n, e]))]);
+const LONGEST_AUTO = Math.max(...[...AUTO.keys()].map(n => n.length));
+const COLORS = [['#ffffff', '#000000'], ['#ffd23f', '#000000'], ['#4dff88', '#000000'], ['#ff5a4d', '#000000'], ['#000000', '#ffffff'], ['#ffffff', '#d4145a']];
+const NUMBERS = { 一: 1, 1: 1, 两: 2, 兩: 2, 二: 2, 2: 2, two: 2, 三: 3, 3: 3, three: 3, 四: 4, 4: 4, four: 4, 五: 5, 5: 5, five: 5, 六: 6, 6: 6, 七: 7, 7: 7, 八: 8, 8: 8, 九: 9, 9: 9, 十: 10, 10: 10 };
+
+const $ = id => document.getElementById(id);
+const canvas = $('preview'), ctx = canvas.getContext('2d');
+let colors = COLORS[0], current = { kind: 'text', text: '你好 👋' };
+
+function setStatus(text, bad) { $('status').textContent = text; $('status').classList.toggle('bad', !!bad); }
+
+// ---------- what was said ----------
+function understand(raw) {
+  const spoken = raw.trim();
+  const plain = spoken.replace(/[\s，。！？、,.!?]/g, '').toLowerCase();
+  if (/^(显示|顯示|切回|切换到|來個|来个|一只|一隻)?(恐龙|恐龍|小恐龙|小恐龍|dinosaur|dino)$/.test(plain)) return { kind: 'dino' };
+  if (/^(清屏|清除|关掉|關掉|黑屏|clear)$/.test(plain)) return { kind: 'text', text: '' };
+
+  // Only a name, perhaps with a count: "三个爱心", "显示下雨的表情"
+  const words = spoken.replace(/[，。！？、,.!?]/g, ' ').trim().toLowerCase();
+  const m = /^(?:请|請)?(?:显示|顯示|来|來|给我|給我|发|發|show|show me)?\s*(?:a\s+)?(\d+|[一两兩二三四五六七八九十]|two|three|four|five)?\s*(?:个|個|颗|顆|朵|只|隻|条|條|棵)?\s*(.+?)\s*(?:的)?\s*(?:表情符号|表情符號|表情|emoji|图案|圖案)?$/.exec(words);
+  if (m) {
+    const e = BY_NAME.get(m[2]) || BY_NAME.get(m[2].replace(/\s/g, ''));
+    if (e) return { kind: 'text', text: e.repeat(Math.min(10, NUMBERS[m[1]] || 1)) };
+  }
+  if (BY_NAME.has(plain)) return { kind: 'text', text: BY_NAME.get(plain) };
+
+  // Inside a sentence: "我想你爱心表情"
+  const text = spoken.replace(new RegExp(`(${LONGEST})\\s*(?:的)?\\s*(?:表情符号|表情符號|表情|emoji)`, 'gi'),
+    (all, name) => BY_NAME.get(name.toLowerCase()) || BY_NAME.get(name.toLowerCase().replace(/\s/g, '')) || all);
+  return { kind: 'text', text: $('auto').checked ? addEmoji(text) : text };
+}
+
+// "再看就下雨了" becomes "再看就下雨了🌧️": the words stay, the emoji follows them. A name only counts
+// when it is made of whole words, so "加油站" gets no muscle. Each emoji comes once per sentence.
+function addEmoji(text) {
+  const words = pieces(text), used = new Set();
+  let out = '';
+  for (let i = 0; i < words.length;) {
+    let hit = null, end = i + 1;
+    for (let j = i, name = ''; j < words.length && name.length < LONGEST_AUTO; j++) {
+      name += words[j].toLowerCase();
+      const e = AUTO.get(name) || AUTO.get(name.replace(/了$/, ''));     // "看了" can be one word
+      if (e) { hit = e; end = j + 1; }                                   // the longest name wins
+    }
+    out += words.slice(i, end).join('');
+    i = end;
+    if (!hit || used.has(hit) || text.includes(hit)) continue;
+    if (/^[了啦啊呀吧哦喔]$/.test(words[i] || '')) out += words[i++];
+    used.add(hit); out += hit;
+  }
+  return out;
+}
+
+// ---------- drawing ----------
+const FONT = px => `bold ${px}px system-ui,"Noto Sans SC","Noto Color Emoji","Microsoft YaHei UI",sans-serif`;
+const splitter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('zh', { granularity: 'word' }) : null;
+const pieces = t => splitter ? Array.from(splitter.segment(t), s => s.segment) : Array.from(t);
+
+function wrap(text, width) {
+  const lines = [];
+  for (const paragraph of text.split('\n')) {
+    let line = '';
+    for (const p of pieces(paragraph)) {
+      if (line && ctx.measureText(line + p).width > width) { lines.push(line.trim()); line = p.trimStart(); } else line += p;
+    }
+    lines.push(line.trim());
+  }
+  return lines;
+}
+
+function draw(text) {
+  ctx.fillStyle = colors[1]; ctx.fillRect(0, 0, W, H);
+  if (!text) return;
+  let px = 116, lines;
+  for (; px > 18; px -= 2) {          // the largest size that fits, on as many lines as needed
+    ctx.font = FONT(px);
+    lines = wrap(text, W - 40);
+    if (lines.length * px * 1.16 <= H + 6 && lines.every(l => ctx.measureText(l).width <= W - 40)) break;
+  }
+  ctx.fillStyle = colors[0]; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  lines.forEach((l, i) => ctx.fillText(l, W / 2, H / 2 + (i - (lines.length - 1) / 2) * px * 1.16 + px * 0.04));
+}
+
+// ---------- packets, see main/link.h ----------
+const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
+  for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1;
+  return n >>> 0;
+});
+function crc32(bytes) {
+  let c = 0xFFFFFFFF;
+  for (const b of bytes) c = crcTable[(c ^ b) & 255] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+function packet(type, offset = 0, payload = new Uint8Array(0)) {
+  const p = new Uint8Array(20 + payload.length), v = new DataView(p.buffer);
+  p.set([0x4C, 0x43, 0x44, 0x31, type]);
+  v.setUint32(8, offset, true); v.setUint32(12, payload.length, true); v.setUint32(16, crc32(payload), true);
+  p.set(payload, 20);
+  return p;
+}
+
+// ---------- Bluetooth ----------
+let device = null, rx = null, waiters = [], writeQueue = Promise.resolve(), piece = 495, lineBuffer = '';
+
+function onNotify(e) {
+  lineBuffer += new TextDecoder().decode(e.target.value);
+  const lines = lineBuffer.split('\n');
+  lineBuffer = lines.pop();
+  for (const line of lines) {
+    const m = /@LCD (OK|ERR) (\d+) (\d+) ?(.*)/.exec(line);
+    const i = m ? waiters.findIndex(w => w.type === +m[2] && w.offset === +m[3]) : -1;
+    if (i >= 0) waiters.splice(i, 1)[0].done({ ok: m[1] === 'OK', detail: m[4].trim() });
+  }
+}
+
+function waitReply(type, offset, ms) {
+  return new Promise(resolve => {
+    const w = { type, offset, done: r => { clearTimeout(timer); resolve(r); } };
+    const timer = setTimeout(() => { waiters = waiters.filter(x => x !== w); resolve({ ok: false, detail: '屏幕没有回应' }); }, ms);
+    waiters.push(w);
+  });
+}
+
+function write(bytes) {                 // one packet after the other, in pieces the link can carry
+  const job = writeQueue.then(async () => {
+    if (!rx) throw new Error('连接已断开');
+    for (let i = 0; i < bytes.length; i += piece) await rx.writeValueWithoutResponse(bytes.subarray(i, i + piece));
+  });
+  writeQueue = job.catch(() => {});
+  return job;
+}
+
+async function request(type, offset = 0, payload) {
+  let last = { detail: '' };
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const answer = waitReply(type, offset, 4000);
+    try { await write(packet(type, offset, payload)); } catch (e) { if (!rx) throw e; }
+    last = await answer;
+    if (last.ok) return last;
+    if (attempt > 0 && piece > 20) piece = piece > 180 ? 180 : 20;     // older phones carry less per write
+  }
+  throw new Error(last.detail);
+}
+
+async function sendJpeg(bytes) {
+  let next = 0;
+  const worker = async () => {
+    while (next < bytes.length) {
+      const offset = next; next += CHUNK;
+      try { await request(PKT.jpegData, offset, bytes.subarray(offset, offset + CHUNK)); }
+      catch (e) { next = bytes.length; throw e; }
+    }
+  };
+  await Promise.all(Array.from({ length: WINDOW }, worker));
+  await request(PKT.jpegShow, bytes.length);
+}
+
+// Speech changes faster than the link: always send the newest picture, skip the ones in between
+let wanted = null, sending = false;
+function show(what) {
+  current = what;
+  if (what.kind === 'text') draw(what.text);
+  wanted = what;
+  if (rx) pump();
+}
+async function pump() {
+  if (sending) return;
+  sending = true;
+  try {
+    while (wanted && rx) {
+      const what = wanted; wanted = null;
+      if (what.kind === 'dino') await request(PKT.dino);
+      else {
+        draw(what.text);
+        const start = performance.now();
+        const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.85));
+        await sendJpeg(new Uint8Array(await blob.arrayBuffer()));
+        setStatus(`已显示（${((performance.now() - start) / 1000).toFixed(1)} 秒）`);
+      }
+    }
+  } catch (e) { setStatus(`没有发出去：${e.message}`, true); }
+  sending = false;
+}
+
+async function openLink() {
+  const server = await device.gatt.connect();
+  const service = await server.getPrimaryService(NUS(1));
+  const tx = await service.getCharacteristic(NUS(3));
+  tx.addEventListener('characteristicvaluechanged', onNotify);
+  await tx.startNotifications();
+  rx = await service.getCharacteristic(NUS(2));
+  const info = await request(PKT.info);
+  if (info.detail !== `${W} ${H}`) throw new Error('屏幕尺寸不对');
+  $('connect').textContent = '断开'; $('connect').classList.add('on');
+  setStatus('已连接，可以说话了。');
+  try { await navigator.wakeLock?.request('screen'); } catch { /* the phone may dim, nothing breaks */ }
+  if (wanted) pump();
+}
+
+async function onDisconnect() {
+  rx = null; lineBuffer = '';
+  $('connect').textContent = '连接屏幕'; $('connect').classList.remove('on');
+  if (!device) return;
+  setStatus('连接断了，正在重连……', true);
+  for (let i = 0; i < 5 && device && !rx; i++) {
+    try { await openLink(); return; } catch { rx = null; await new Promise(r => setTimeout(r, 1500)); }
+  }
+  if (!rx) setStatus('重连不上。请靠近屏幕，再点“连接屏幕”。', true);
+}
+
+$('connect').onclick = async () => {
+  if (rx) { const d = device; device = null; d.gatt.disconnect(); setStatus('已断开。'); return; }
+  try { device = await navigator.bluetooth.requestDevice({ filters: [{ services: [NUS(1)] }, { name: 'P4-LCD' }], optionalServices: [NUS(1)] }); }
+  catch { setStatus('没有选择屏幕。列表是空的话，请打开手机蓝牙和定位，再靠近屏幕。', true); return; }
+  $('connect').disabled = true; setStatus('正在连接……');
+  device.removeEventListener('gattserverdisconnected', onDisconnect);
+  try { await openLink(); device.addEventListener('gattserverdisconnected', onDisconnect); }
+  catch (e) { rx = null; device.gatt.disconnect(); setStatus(`连接失败：${e.message}。请再试一次。`, true); }
+  $('connect').disabled = false;
+};
+
+// ---------- speech ----------
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+let listening = false, recognition = null;
+function setListening(on) {
+  listening = on;
+  $('talk').classList.toggle('on', on);
+  $('talk').textContent = on ? '正在听……点一下停止' : '点一下，开始说话';
+}
+async function micAllowed() {
+  try { return (await navigator.permissions.query({ name: 'microphone' })).state === 'granted'; } catch { return false; }
+}
+function listen() {
+  recognition = new Recognition();
+  recognition.lang = $('lang').value;
+  recognition.interimResults = true;
+  recognition.continuous = false;       // continuous mode repeats words on Android, so restart instead
+  recognition.onresult = e => {
+    const said = Array.from(e.results, r => r[0].transcript).join('');
+    if (!said.trim()) return;
+    $('heard').textContent = said;
+    const what = understand(said);
+    // Wait for the end of the sentence before a command, or "恐龙很大" would start the dinosaur
+    if (what.kind === 'text' || e.results[e.results.length - 1].isFinal) show(what);
+  };
+  recognition.onerror = e => {
+    if (e.error === 'no-speech' || e.error === 'aborted') return;
+    setListening(false);
+    setStatus({ 'not-allowed': '没有麦克风权限。请在浏览器的网站设置里允许麦克风。', network: '语音识别需要上网，请检查手机网络。',
+      'language-not-supported': '这台手机不支持这种语言的语音识别。' }[e.error] || `语音识别出错：${e.error}`, true);
+  };
+  // Every start can bring up the permission question again. Go on by itself only when the browser
+  // has stored the permission; otherwise one tap is one sentence.
+  recognition.onend = async () => {
+    if (!listening) return;
+    if (await micAllowed()) setTimeout(() => listening && listen(), 150);
+    else setListening(false);
+  };
+  recognition.start();
+}
+$('talk').onclick = () => { if (listening) { setListening(false); recognition.stop(); } else { setListening(true); listen(); } };
+$('lang').onchange = () => { try { localStorage.lang = $('lang').value; } catch { /* private mode */ } if (listening) recognition.stop(); };
+
+// ---------- the rest ----------
+const submit = () => { const t = $('text').value; if (t.trim()) show(understand(t)); };
+$('show').onclick = submit;
+$('text').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { submit(); $('text').blur(); } };
+$('dino').onclick = () => show({ kind: 'dino' });
+for (const e of ['❤️', '😄', '😂', '😭', '👍', '🙏', '🎂', '🎉', '🎄', '🔥', '🌧️', '☀️']) {
+  const b = document.createElement('button'); b.textContent = e; b.onclick = () => show({ kind: 'text', text: e }); $('emojis').append(b);
+}
+COLORS.forEach((c, i) => {
+  const b = document.createElement('button'); b.textContent = '字'; b.style.color = c[0]; b.style.background = c[1];
+  b.setAttribute('aria-pressed', i === 0); b.setAttribute('aria-label', `颜色 ${i + 1}`);
+  b.onclick = () => { colors = c; for (const o of $('colors').children) o.setAttribute('aria-pressed', o === b); if (current.kind === 'text') show(current); };
+  $('colors').append(b);
+});
+$('names').textContent = Object.entries(EMOJI).map(([n, e]) => e + n.split('|')[0]).join('　');
+try { if (localStorage.lang) $('lang').value = localStorage.lang; } catch { /* private mode */ }
+if (!Recognition) { $('talk').disabled = true; $('talk').textContent = '这个浏览器不能听语音，请用 Chrome'; }
+if (location.protocol === 'file:') setStatus('直接打开文件时，浏览器记不住麦克风权限，每次都会问。电脑请双击 start_voice.bat，手机请用 https:// 网址。', true);
+else if (!navigator.bluetooth) { setStatus('这个浏览器不能连蓝牙。请用安卓手机的 Chrome 打开。', true); }
+if (!navigator.bluetooth) $('connect').disabled = true;
+draw(current.text);
+</script>
+</body>
+</html>
